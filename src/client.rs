@@ -1,6 +1,7 @@
 use {
   crate::{
-    composer::DirectorImplementation, handler::HandlerManager, voice::Handler as VoiceHandler,
+    composer::DirectorImplementation, handler::HandlerManager, hotword::HotwordDetector,
+    voice::Handler as VoiceHandler,
   },
   serenity::{
     async_trait,
@@ -10,7 +11,7 @@ use {
     CacheAndHttp,
   },
   songbird::{driver::DecodeMode, Config, SerenityInit},
-  std::sync::Arc,
+  std::{env, sync::Arc},
 };
 
 #[derive(Debug)]
@@ -41,7 +42,24 @@ impl DiscordClient {
     let mut handler_manager = HandlerManager::new();
 
     handler_manager.add_handler(Box::from(Handler));
-    handler_manager.add_handler(Box::from(VoiceHandler::new(director.clone())));
+    
+    // Try to load hotword detector from wakeword file
+    let wakeword_path = env::var("WAKEWORD_PATH")
+      .unwrap_or_else(|_| "wakewords/ok_garmin_video_speichern.rpw".to_string());
+    
+    let hotword_detector = match HotwordDetector::new(&wakeword_path) {
+      Ok(detector) => {
+        println!("Hotword detector loaded successfully from: {}", wakeword_path);
+        Arc::new(Some(detector))
+      }
+      Err(e) => {
+        println!("Warning: Failed to load hotword detector: {}", e);
+        println!("Bot will run without hotword detection. Create wakeword file at: {}", wakeword_path);
+        Arc::new(None)
+      }
+    };
+    
+    handler_manager.add_handler(Box::from(VoiceHandler::new(director.clone(), hotword_detector)));
 
     let intents = GatewayIntents::all();
     let songbird_config = Config::default().decode_mode(DecodeMode::Decode);

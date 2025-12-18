@@ -1,11 +1,12 @@
 use {
-  crate::composer::{Director, DirectorImplementation},
+  crate::{composer::{Director, DirectorImplementation}, hotword::HotwordDetector},
   rand::Rng,
   serenity::{
     async_trait,
     client::Context,
-    model::prelude::{ChannelId, ChannelType, GuildId, VoiceState},
+    model::prelude::{AttachmentType, ChannelId, ChannelType, GuildId, VoiceState},
     prelude::EventHandler,
+    CacheAndHttp,
   },
   songbird::{
     error::JoinResult, CoreEvent, Event, EventContext, EventHandler as VoiceEventHandler, Songbird,
@@ -32,15 +33,24 @@ struct Receiver {
   guild_id: GuildId,
   track_manager: Arc<Mutex<HashMap<u32, u32>>>,
   instant: Instant,
+  hotword_detector: Arc<Option<HotwordDetector>>,
+  http_client: Arc<serenity::http::Http>,
 }
 
 impl Receiver {
-  pub fn new(guild_id: GuildId, director: DirectorImplementation) -> Self {
+  pub fn new(
+    guild_id: GuildId,
+    director: DirectorImplementation,
+    hotword_detector: Arc<Option<HotwordDetector>>,
+    http_client: Arc<serenity::http::Http>,
+  ) -> Self {
     Self {
       director,
       guild_id,
       track_manager: Arc::new(Mutex::new(HashMap::new())),
       instant: Instant::now(),
+      hotword_detector,
+      http_client,
     }
   }
 }
@@ -84,6 +94,26 @@ impl VoiceEventHandler for Receiver {
             self.instant.elapsed().as_millis() as u32,
             track,
           );
+          
+          // Check for hotword detection
+          if let Some(detector) = self.hotword_detector.as_ref() {
+            if detector.process(&audio) {
+              println!("Hotword detected! Saving clip for guild {}", self.guild_id);
+              
+              // Save the clip
+              let clip_data = director.clip(&self.guild_id);
+              let clip_path = save_clip(&self.guild_id, &clip_data);
+              
+              // Post to Discord
+              let guild_id = self.guild_id;
+              let http_client = self.http_client.clone();
+              tokio::spawn(async move {
+                if let Err(e) = post_clip_to_discord(http_client, guild_id, clip_path).await {
+                  println!("Failed to post clip: {:?}", e);
+                }
+              });
+            }
+          }
         } else {
           println!("Received an audio packet without audio. Is the driver working?");
         }
@@ -118,13 +148,39 @@ pub fn save_clip(guild_id: &GuildId, data: &[i16]) -> String {
   path
 }
 
+async fn post_clip_to_discord(
+  http_client: Arc<serenity::http::Http>,
+  guild_id: GuildId,
+  clip_path: String,
+) -> Result<(), serenity::Error> {
+  for (_channel_id, guild_channel) in http_client
+    .get_guild(guild_id.0)
+    .await?
+    .channels(http_client.clone())
+    .await?
+  {
+    if guild_channel.name == "clips" {
+      guild_channel
+        .send_files(
+          http_client.clone(),
+          vec![AttachmentType::from(std::path::Path::new(&clip_path))],
+          |m| m.content("Clip saved by hotword detection!"),
+        )
+        .await?;
+      break;
+    }
+  }
+  Ok(())
+}
+
 pub struct Handler {
   director: Arc<Mutex<Director>>,
+  hotword_detector: Arc<Option<HotwordDetector>>,
 }
 
 impl Handler {
-  pub fn new(director: Arc<Mutex<Director>>) -> Self {
-    Handler { director }
+  pub fn new(director: Arc<Mutex<Director>>, hotword_detector: Arc<Option<HotwordDetector>>) -> Self {
+    Handler { director, hotword_detector }
   }
 }
 
@@ -144,7 +200,7 @@ impl EventHandler for Handler {
       }
     };
 
-    let res = handle_guild_voice_state(&ctx, &update, self.director.clone()).await;
+    let res = handle_guild_voice_state(&ctx, &update, self.director.clone(), self.hotword_detector.clone()).await;
 
     match res {
       Ok(_) => {}
@@ -233,11 +289,12 @@ async fn handle_guild_voice_state(
   ctx: &Context,
   update: &GuildVoiceState,
   director: DirectorImplementation,
+  hotword_detector: Arc<Option<HotwordDetector>>,
 ) -> Result<(), VoiceError> {
   match update {
     GuildVoiceState::Nothing => {}
     GuildVoiceState::Join(guild_id, channel_id) => {
-      join_voice_channel(ctx, guild_id, channel_id, director.clone()).await?;
+      join_voice_channel(ctx, guild_id, channel_id, director.clone(), hotword_detector).await?;
     }
 
     GuildVoiceState::Leave(guild_id) => {
@@ -245,7 +302,7 @@ async fn handle_guild_voice_state(
     }
 
     GuildVoiceState::Move(guild_id, channel_id) => {
-      join_voice_channel(ctx, guild_id, channel_id, director.clone()).await?;
+      join_voice_channel(ctx, guild_id, channel_id, director.clone(), hotword_detector).await?;
     }
   }
 
@@ -259,6 +316,7 @@ async fn join_voice_channel(
   guild_id: &GuildId,
   channel_id: &ChannelId,
   director: Arc<Mutex<Director>>,
+  hotword_detector: Arc<Option<HotwordDetector>>,
 ) -> Result<(), VoiceError> {
   let manager = create_songbird_manager(ctx).await?;
 
@@ -287,7 +345,12 @@ async fn join_voice_channel(
         }
       }
 
-      let receiver = Receiver::new(*guild_id, director);
+      let receiver = Receiver::new(
+        *guild_id,
+        director,
+        hotword_detector,
+        ctx.http.clone(),
+      );
 
       handler.add_global_event(CoreEvent::VoicePacket.into(), receiver.clone());
       handler.add_global_event(CoreEvent::SpeakingUpdate.into(), receiver.clone());
