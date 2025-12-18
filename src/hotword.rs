@@ -1,5 +1,5 @@
 use rustpotter::{Rustpotter, RustpotterConfig, SampleFormat};
-use std::sync::{Arc, Mutex};
+use std::{env, sync::{Arc, Mutex}};
 
 pub struct HotwordDetector {
     rustpotter: Arc<Mutex<Rustpotter>>,
@@ -15,16 +15,30 @@ impl HotwordDetector {
         config.fmt.sample_rate = 48000;
         config.fmt.channels = 2;
         
-        // Detection configuration
-        config.detector.threshold = 0.5;  // Adjust based on testing
-        config.detector.avg_threshold = 0.2;
-        config.detector.min_scores = 5;  // Require 5 partial detections
+        // Detection configuration - these can be adjusted via environment variables
+        config.detector.threshold = env::var("HOTWORD_THRESHOLD")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.5);
+        config.detector.avg_threshold = env::var("HOTWORD_AVG_THRESHOLD")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.2);
+        config.detector.min_scores = env::var("HOTWORD_MIN_SCORES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5);
         
         let mut rustpotter = Rustpotter::new(&config)
             .map_err(|e| format!("Failed to create rustpotter: {:?}", e))?;
         
-        // Load the wakeword with a name
-        rustpotter.add_wakeword_from_file("ok_garmin_video_speichern", wakeword_path)
+        // Load the wakeword with a name derived from the filename
+        let wakeword_name = std::path::Path::new(wakeword_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("wakeword");
+        
+        rustpotter.add_wakeword_from_file(wakeword_name, wakeword_path)
             .map_err(|e| format!("Failed to load wakeword from {}: {:?}", wakeword_path, e))?;
         
         Ok(HotwordDetector {

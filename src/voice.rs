@@ -102,16 +102,21 @@ impl VoiceEventHandler for Receiver {
               
               // Save the clip
               let clip_data = director.clip(&self.guild_id);
-              let clip_path = save_clip(&self.guild_id, &clip_data);
-              
-              // Post to Discord
-              let guild_id = self.guild_id;
-              let http_client = self.http_client.clone();
-              tokio::spawn(async move {
-                if let Err(e) = post_clip_to_discord(http_client, guild_id, clip_path).await {
-                  println!("Failed to post clip: {:?}", e);
+              match save_clip(&self.guild_id, &clip_data) {
+                Ok(clip_path) => {
+                  // Post to Discord
+                  let guild_id = self.guild_id;
+                  let http_client = self.http_client.clone();
+                  tokio::spawn(async move {
+                    if let Err(e) = post_clip_to_discord(http_client, guild_id, clip_path).await {
+                      println!("Failed to post clip: {:?}", e);
+                    }
+                  });
                 }
-              });
+                Err(e) => {
+                  println!("Failed to save clip: {}", e);
+                }
+              }
             }
           }
         } else {
@@ -125,27 +130,32 @@ impl VoiceEventHandler for Receiver {
   }
 }
 
-pub fn save_clip(guild_id: &GuildId, data: &[i16]) -> String {
+pub fn save_clip(guild_id: &GuildId, data: &[i16]) -> Result<String, String> {
   let path = format!(
     "output/{}/{}.wav",
     guild_id,
     SystemTime::now()
       .duration_since(UNIX_EPOCH)
-      .unwrap()
+      .map_err(|e| format!("Time error: {}", e))?
       .as_millis()
   );
 
   let output_dir = format!("output/{}", guild_id);
 
-  std::fs::create_dir_all(output_dir).unwrap();
+  std::fs::create_dir_all(&output_dir)
+    .map_err(|e| format!("Failed to create output directory: {}", e))?;
 
-  let _ = wav::write(
+  let file = std::fs::File::create(std::path::Path::new(&path))
+    .map_err(|e| format!("Failed to create file: {}", e))?;
+
+  wav::write(
     wav::Header::new(wav::header::WAV_FORMAT_PCM, 2, 48_000, 16),
     &wav::BitDepth::Sixteen(data.to_vec()),
-    &mut std::fs::File::create(std::path::Path::new(&path)).unwrap(),
-  );
+    &mut std::io::BufWriter::new(file),
+  )
+  .map_err(|e| format!("Failed to write WAV file: {}", e))?;
 
-  path
+  Ok(path)
 }
 
 async fn post_clip_to_discord(
@@ -153,13 +163,15 @@ async fn post_clip_to_discord(
   guild_id: GuildId,
   clip_path: String,
 ) -> Result<(), serenity::Error> {
+  let clip_channel = std::env::var("CLIPS_CHANNEL").unwrap_or_else(|_| "clips".to_string());
+  
   for (_channel_id, guild_channel) in http_client
     .get_guild(guild_id.0)
     .await?
     .channels(http_client.clone())
     .await?
   {
-    if guild_channel.name == "clips" {
+    if guild_channel.name == clip_channel {
       guild_channel
         .send_files(
           http_client.clone(),

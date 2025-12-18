@@ -34,7 +34,14 @@ Optional environment variables:
 ```toml
 DURATION = "30000"  # Clip duration in milliseconds (default: 30 seconds)
 WAKEWORD_PATH = "wakewords/ok_garmin_video_speichern.rpw"  # Path to wakeword file
+CLIPS_CHANNEL = "clips"  # Discord channel name for posting clips (default: "clips")
+
+# Hotword detection tuning (advanced):
+HOTWORD_THRESHOLD = "0.5"  # Detection threshold (0.0-1.0, default: 0.5)
+HOTWORD_AVG_THRESHOLD = "0.2"  # Average threshold (0.0-1.0, default: 0.2)
+HOTWORD_MIN_SCORES = "5"  # Minimum partial detections required (default: 5)
 ```
+
 
 4. Go to https://discord.com/developers/applications and create an application
 5. Add the bot to your server with appropriate permissions (Voice: Connect, Speak, Use Voice Activity; Text: Send Messages, Attach Files)
